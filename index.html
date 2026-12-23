@@ -56,7 +56,28 @@
     <link rel="stylesheet" href="css/chatbot.css">
 </head>
 
-<body>
+<body class="kh-loading">
+
+    <!-- ==================== INTRO PRELOADER ==================== -->
+    <div class="kh-preloader" id="kh-preloader" role="status" aria-label="Loading portfolio">
+        <!-- Layer 2: wireframe -->
+        <div class="kh-wire" aria-hidden="true">
+            <svg class="kh-wire-svg"></svg>
+        </div>
+        <!-- Layer 1: particles forming KH -->
+        <div class="kh-intro">
+            <canvas class="kh-canvas" aria-hidden="true"></canvas>
+            <div class="kh-hud">
+                <div class="kh-percent">0%</div>
+                <div class="kh-bar"><span></span></div>
+                <div class="kh-status">Collecting data</div>
+            </div>
+        </div>
+        <div class="kh-scanline" aria-hidden="true"></div>
+        <button class="kh-skip" type="button">Skip intro</button>
+    </div>
+    <noscript><style>.kh-preloader{display:none}</style></noscript>
+    
     <a class="skip-link" href="#main">Skip to content</a>
     <div class="scroll-progress" aria-hidden="true"></div>
 
@@ -67,6 +88,7 @@
             <button class="mobile-menu-btn" aria-label="Toggle navigation menu">
                 <i class="fas fa-bars"></i>
             </button>
+            
             <ul class="nav-links">
                 <li><a href="#header">Home</a></li>
                 <li><a href="#about-details">About</a></li>

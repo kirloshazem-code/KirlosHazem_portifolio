@@ -1,4 +1,289 @@
 // ============================================
+// INTRO: PARTICLE PRELOADER + WIREFRAME REVEAL
+// ============================================
+window.khIntroDone = false;
+
+// Runs a function once the intro has finished
+function whenIntroDone(fn) {
+    if (window.khIntroDone) fn();
+    else document.addEventListener('kh:ready', fn, { once: true });
+}
+
+(function () {
+    'use strict';
+
+    const root = document.getElementById('kh-preloader');
+    const reduceMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+    let raf = 0;
+    let safety = 0;
+    let removed = false;
+
+    // Let the page start its own animations
+    function ready() {
+        if (window.khIntroDone) return;
+        window.khIntroDone = true;
+        document.body.classList.remove('kh-loading');
+        document.body.classList.add('kh-ready');
+        document.dispatchEvent(new CustomEvent('kh:ready'));
+    }
+
+    function remove() {
+        if (removed) return;
+        removed = true;
+        cancelAnimationFrame(raf);
+        clearTimeout(safety);
+        ready();
+        if (root) root.remove();
+    }
+
+    // Other DOMContentLoaded listeners must be registered first
+    if (!root || reduceMotion || !Element.prototype.animate) {
+        setTimeout(remove, 0);
+        return;
+    }
+
+    try {
+        start();
+    } catch (err) {
+        console.error('Intro error:', err);
+        setTimeout(remove, 0);
+    }
+
+    function start() {
+        const intro = root.querySelector('.kh-intro');
+        const wire = root.querySelector('.kh-wire');
+        const svg = root.querySelector('.kh-wire-svg');
+        const line = root.querySelector('.kh-scanline');
+        const canvas = root.querySelector('.kh-canvas');
+        const ctx = canvas.getContext('2d');
+        const percent = root.querySelector('.kh-percent');
+        const barFill = root.querySelector('.kh-bar span');
+        const status = root.querySelector('.kh-status');
+        const skip = root.querySelector('.kh-skip');
+
+        const FORM_TIME = 2600; // particles gathering + short hold
+        const mouse = { x: -9999, y: -9999 };
+        let particles = [];
+        let W = 0, H = 0, fontSize = 0;
+        let startTime = 0;
+        let revealing = false;
+
+        // Glow sprites are drawn once (much faster than shadowBlur)
+        const sprites = ['#5ab7ff', '#8a3dff', '#ff2fb4'].map(color => {
+            const s = document.createElement('canvas');
+            s.width = s.height = 24;
+            const g = s.getContext('2d');
+            const grad = g.createRadialGradient(12, 12, 0, 12, 12, 12);
+            grad.addColorStop(0, '#ffffff');
+            grad.addColorStop(0.25, color);
+            grad.addColorStop(1, 'transparent');
+            g.fillStyle = grad;
+            g.fillRect(0, 0, 24, 24);
+            return s;
+        });
+
+        // Read the pixels of "KH" and turn them into particle targets
+        function build() {
+            const dpr = Math.min(window.devicePixelRatio || 1, 2);
+            W = window.innerWidth;
+            H = window.innerHeight;
+            canvas.width = W * dpr;
+            canvas.height = H * dpr;
+            ctx.setTransform(dpr, 0, 0, dpr, 0, 0);
+
+            const off = document.createElement('canvas');
+            off.width = W;
+            off.height = H;
+            const o = off.getContext('2d', { willReadFrequently: true });
+            fontSize = Math.min(W * 0.32, H * 0.38, 320);
+            o.font = `700 ${fontSize}px Michroma, Poppins, sans-serif`;
+            o.textAlign = 'center';
+            o.textBaseline = 'middle';
+            o.fillStyle = '#fff';
+            o.fillText('KH', W / 2, H / 2);
+
+            const data = o.getImageData(0, 0, W, H).data;
+            const gap = Math.max(4, Math.round(fontSize / 46));
+            const points = [];
+            for (let y = 0; y < H; y += gap) {
+                for (let x = 0; x < W; x += gap) {
+                    if (data[(y * W + x) * 4 + 3] > 128) points.push({ x, y });
+                }
+            }
+
+            particles = points.map(pt => {
+                const angle = Math.random() * Math.PI * 2;
+                const dist = Math.max(W, H) * (0.35 + Math.random() * 0.5);
+                const ratio = (pt.x - (W / 2 - fontSize)) / (fontSize * 2);
+                return {
+                    tx: pt.x, ty: pt.y,
+                    sx: W / 2 + Math.cos(angle) * dist,
+                    sy: H / 2 + Math.sin(angle) * dist,
+                    ox: 0, oy: 0,
+                    delay: Math.random() * 500,
+                    size: 5 + Math.random() * 5,
+                    phase: Math.random() * Math.PI * 2,
+                    sprite: sprites[ratio < 0.4 ? 0 : ratio < 0.6 ? 1 : 2]
+                };
+            });
+        }
+
+        function drawRings(t) {
+            const r = fontSize * 1.2;
+            ctx.save();
+            ctx.translate(W / 2, H / 2);
+            ctx.lineWidth = 1;
+            [[r, 0.0006, '#5ab7ff'], [r * 1.14, -0.0004, '#ff2fb4']].forEach(([radius, speed, color]) => {
+                ctx.save();
+                ctx.rotate(t * speed);
+                ctx.strokeStyle = color;
+                ctx.globalAlpha = 0.35;
+                ctx.setLineDash([radius * 0.9, radius * 0.5, 6, 14]);
+                ctx.beginPath();
+                ctx.arc(0, 0, Math.min(radius, W * 0.47), 0, Math.PI * 2);
+                ctx.stroke();
+                ctx.restore();
+            });
+            ctx.restore();
+        }
+
+        function frame(now) {
+            if (!startTime) startTime = now;
+            const t = now - startTime;
+
+            ctx.clearRect(0, 0, W, H);
+            drawRings(t);
+            ctx.globalCompositeOperation = 'lighter';
+
+            particles.forEach(p => {
+                const k = Math.min(Math.max((t - p.delay) / 1500, 0), 1);
+                const e = 1 - Math.pow(1 - k, 4);
+                let x = p.sx + (p.tx - p.sx) * e;
+                let y = p.sy + (p.ty - p.sy) * e;
+
+                // Mouse / finger pushes the particles away
+                const dx = x - mouse.x, dy = y - mouse.y;
+                const d = Math.hypot(dx, dy);
+                let pushX = 0, pushY = 0;
+                if (d < 90 && d > 0) {
+                    pushX = (dx / d) * (90 - d) * 0.8;
+                    pushY = (dy / d) * (90 - d) * 0.8;
+                }
+                p.ox += (pushX - p.ox) * 0.12;
+                p.oy += (pushY - p.oy) * 0.12;
+
+                x += p.ox + Math.sin(t * 0.004 + p.phase) * 1.2;
+                y += p.oy + Math.cos(t * 0.004 + p.phase) * 1.2;
+                ctx.drawImage(p.sprite, x - p.size / 2, y - p.size / 2, p.size, p.size);
+            });
+
+            ctx.globalCompositeOperation = 'source-over';
+
+            const progress = Math.min(t / FORM_TIME, 1);
+            const value = Math.round(progress * 100);
+            percent.textContent = value + '%';
+            barFill.style.width = value + '%';
+            status.textContent = value < 40 ? 'Collecting data'
+                : value < 75 ? 'Cleaning data'
+                : value < 100 ? 'Building dashboard' : 'Ready';
+
+            if (progress >= 1 && !revealing) reveal();
+            raf = requestAnimationFrame(frame);
+        }
+
+        // Draw outlines of the real page elements
+        function buildWireframe() {
+            const NS = 'http://www.w3.org/2000/svg';
+            svg.setAttribute('viewBox', `0 0 ${window.innerWidth} ${window.innerHeight}`);
+            svg.innerHTML = '';
+
+            const targets = document.querySelectorAll(
+                '.navbar, .navbar .logo, .nav-links li, .mobile-menu-btn, .hero-eyebrow, ' +
+                '.hero-title span, .hero-roles, .hero-subtitle, .hero-badge, .cta-circle, ' +
+                '.download-btn, .stat, .avatar-frame, .floating-icon'
+            );
+
+            let index = 0;
+            targets.forEach(el => {
+                const r = el.getBoundingClientRect();
+                if (!r.width || !r.height || r.top > window.innerHeight || r.bottom < 0) return;
+                if (getComputedStyle(el).visibility === 'hidden') return;
+
+                const round = el.classList.contains('floating-icon');
+                const shape = document.createElementNS(NS, 'rect');
+                shape.setAttribute('x', r.left);
+                shape.setAttribute('y', r.top);
+                shape.setAttribute('width', r.width);
+                shape.setAttribute('height', r.height);
+                shape.setAttribute('rx', round ? r.width / 2 : 8);
+                shape.setAttribute('pathLength', '1');
+                shape.style.animationDelay = `${index++ * 45}ms`;
+                svg.appendChild(shape);
+
+                // Cross lines for the image placeholder
+                if (el.classList.contains('avatar-frame')) {
+                    const path = document.createElementNS(NS, 'path');
+                    path.setAttribute('d',
+                        `M${r.left} ${r.top}L${r.right} ${r.bottom}M${r.right} ${r.top}L${r.left} ${r.bottom}`);
+                    path.setAttribute('pathLength', '1');
+                    path.style.animationDelay = '500ms';
+                    svg.appendChild(path);
+                }
+            });
+        }
+
+        // Glowing line that sweeps left to right and erases a layer
+        function wipe(layer, duration) {
+            const options = { duration, easing: 'cubic-bezier(0.77, 0, 0.18, 1)', fill: 'forwards' };
+            line.animate(
+                [{ left: '0%', opacity: 1 }, { left: '100%', opacity: 1 }],
+                { duration, easing: options.easing }
+            );
+            return layer.animate(
+                [{ clipPath: 'inset(0 0 0 0)' }, { clipPath: 'inset(0 0 0 100%)' }],
+                options
+            ).finished;
+        }
+
+        const wait = ms => new Promise(resolve => setTimeout(resolve, ms));
+
+        async function reveal() {
+            revealing = true;
+            buildWireframe();
+            wire.classList.add('draw');
+            await wipe(intro, 900);          // wipe 1: particles -> wireframe
+            cancelAnimationFrame(raf);
+            await wait(650);
+            if (removed) return;
+            ready();                         // page animations start
+            await wipe(wire, 1000);          // wipe 2: wireframe -> real page
+            remove();
+        }
+
+        function move(x, y) { mouse.x = x; mouse.y = y; }
+        root.addEventListener('pointermove', e => move(e.clientX, e.clientY));
+        root.addEventListener('pointerdown', e => move(e.clientX, e.clientY));
+        root.addEventListener('pointerleave', () => move(-9999, -9999));
+        skip.addEventListener('click', remove);
+        window.addEventListener('resize', () => { if (!removed && !revealing) build(); });
+
+        // The page is never left stuck behind the intro
+        safety = setTimeout(remove, 9000);
+
+        // Wait for the font (max 800ms)
+        const font = document.fonts
+            ? document.fonts.load('700 100px Michroma', 'KH').catch(() => {})
+            : Promise.resolve();
+
+        Promise.race([font, wait(800)]).then(() => {
+            if (removed) return;
+            build();
+            raf = requestAnimationFrame(frame);
+        }).catch(remove);
+    }
+})();
+
+// ============================================
 // MAIN PORTFOLIO SCRIPT
 // ============================================
 
@@ -30,9 +315,7 @@ document.addEventListener('DOMContentLoaded', () => {
             currentYearElement.textContent = new Date().getFullYear();
         }
         
-        // Animate hero section elements
-        animateHeroElements();
-        
+
         // Create dynamic particles
         createDynamicParticles();
         
@@ -45,13 +328,14 @@ document.addEventListener('DOMContentLoaded', () => {
         // Add loaded class to body
         document.body.classList.add('loaded');
         
-        // Show welcome notification after delay
-        setTimeout(() => {
-            showNotification('👋 Welcome to my Data Science Portfolio! Explore my skills and projects.', 'info');
-        }, 1000);
-        
-        // Start typing effect
-        typeWriterEffect();
+        // These wait until the intro is finished
+        whenIntroDone(() => {
+            animateHeroElements();
+            typeWriterEffect();
+            setTimeout(() => {
+                showNotification('👋 Welcome to my Data Science Portfolio! Explore my skills and projects.', 'info');
+            }, 1500);
+        });
     }
 
     // ======================
@@ -76,7 +360,6 @@ document.addEventListener('DOMContentLoaded', () => {
         
         // Animate elements on scroll
         animateSkillBars();
-        animateStatsCounter();
         
         // Parallax effect for hero section
         updateParallax();
@@ -629,41 +912,6 @@ if (contactForm) {
     });
 
     // ======================
-    // COUNTER ANIMATIONS
-    // ======================
-    function animateStatsCounter() {
-        const statNumbers = document.querySelectorAll('.stat-number');
-        const statsContainer = document.querySelector('.hero-stats');
-        
-        if (!statsContainer) return;
-        
-        const rect = statsContainer.getBoundingClientRect();
-        const isVisible = (rect.top >= 0 && rect.bottom <= window.innerHeight + 100);
-        
-        if (isVisible) {
-            statNumbers.forEach(statNumber => {
-                if (!statNumber.classList.contains('animated')) {
-                    const targetValue = parseInt(statNumber.textContent.replace('+', ''));
-                    const duration = 2000;
-                    const increment = targetValue / (duration / 16);
-                    let currentValue = 0;
-                    
-                    const timer = setInterval(() => {
-                        currentValue += increment;
-                        if (currentValue >= targetValue) {
-                            statNumber.textContent = targetValue + '+';
-                            clearInterval(timer);
-                            statNumber.classList.add('animated');
-                        } else {
-                            statNumber.textContent = Math.floor(currentValue) + '+';
-                        }
-                    }, 16);
-                }
-            });
-        }
-    }
-
-    // ======================
     // YENFA CERTIFICATES FILTER
     // ======================
     function initYenfaFilter() {
@@ -908,8 +1156,10 @@ document.addEventListener("DOMContentLoaded", () => {
             }
         );
 
-        revealElements.forEach(element => {
-            revealObserver.observe(element);
+        whenIntroDone(() => {
+            revealElements.forEach(element => {
+                revealObserver.observe(element);
+            });
         });
 
     } else {
@@ -1107,7 +1357,7 @@ document.addEventListener("DOMContentLoaded", () => {
  
     /* ---------- Rotating role text in the hero ---------- */
     var rotator = document.getElementById('role-rotator');
-    if (rotator && !reduceMotion) {
+    if (rotator && !reduceMotion) whenIntroDone(function () {
         var words = ['decisions', 'dashboards', 'insights', 'machine learning', 'impact'];
         var w = 0, c = 0, deleting = false;
         (function tick() {
@@ -1119,7 +1369,7 @@ document.addEventListener("DOMContentLoaded", () => {
             c += deleting ? -1 : 1;
             setTimeout(tick, delay);
         })();
-    }
+    });
  
     /* ---------- Count-up numbers ([data-count]) ---------- */
     var counters = document.querySelectorAll('[data-count]');
@@ -1146,14 +1396,18 @@ document.addEventListener("DOMContentLoaded", () => {
                 }
             });
         }, { threshold: 0.12 });
-        document.querySelectorAll('.reveal, .timeline-block').forEach(function (el) { revealObs.observe(el); });
+        whenIntroDone(function () {
+            document.querySelectorAll('.reveal, .timeline-block').forEach(function (el) { revealObs.observe(el); });
+        });
  
         var countObs = new IntersectionObserver(function (entries) {
             entries.forEach(function (e) {
                 if (e.isIntersecting) { runCount(e.target); countObs.unobserve(e.target); }
             });
         }, { threshold: 0.6 });
-        counters.forEach(function (el) { countObs.observe(el); });
+        whenIntroDone(function () {
+            counters.forEach(function (el) { countObs.observe(el); });
+        });
     } else {
         document.querySelectorAll('.reveal, .timeline-block').forEach(function (el) { el.classList.add('visible'); });
         counters.forEach(runCount);
@@ -1211,4 +1465,66 @@ document.addEventListener("DOMContentLoaded", () => {
         });
     });
 })();
- 
+
+// ============================================
+// EXTRA ANIMATIONS
+// ============================================
+(function () {
+    'use strict';
+
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return;
+
+    // Stagger index for cards
+    document.querySelectorAll('.skills-grid, .soft-skills-grid').forEach(grid => {
+        Array.from(grid.children).forEach((card, i) => card.style.setProperty('--i', i));
+    });
+
+    // Ripple on buttons
+    document.querySelectorAll('.download-btn, .filter-btn, .service-btn').forEach(btn => {
+        btn.addEventListener('click', e => {
+            const r = btn.getBoundingClientRect();
+            const dot = document.createElement('span');
+            dot.className = 'kh-ripple';
+            dot.style.left = `${e.clientX - r.left}px`;
+            dot.style.top = `${e.clientY - r.top}px`;
+            btn.appendChild(dot);
+            setTimeout(() => dot.remove(), 650);
+        });
+    });
+
+    // Mouse-only effects
+    if (!window.matchMedia('(hover: hover) and (pointer: fine)').matches) return;
+
+    // 3D tilt on project cards
+    document.querySelectorAll('.project-card').forEach(card => {
+        card.addEventListener('mousemove', e => {
+            const r = card.getBoundingClientRect();
+            const x = (e.clientX - r.left) / r.width - 0.5;
+            const y = (e.clientY - r.top) / r.height - 0.5;
+            card.style.transform =
+                `perspective(900px) rotateX(${-y * 7}deg) rotateY(${x * 7}deg) translateY(-8px)`;
+        });
+        card.addEventListener('mouseleave', () => { card.style.transform = ''; });
+    });
+
+    // Magnetic buttons
+    document.querySelectorAll('.cta-circle, .download-btn').forEach(btn => {
+        btn.addEventListener('mousemove', e => {
+            const r = btn.getBoundingClientRect();
+            const x = e.clientX - r.left - r.width / 2;
+            const y = e.clientY - r.top - r.height / 2;
+            btn.style.translate = `${x * 0.18}px ${y * 0.3}px`;
+        });
+        btn.addEventListener('mouseleave', () => { btn.style.translate = ''; });
+    });
+
+    // Soft glow that follows the cursor
+    const glow = document.createElement('div');
+    glow.className = 'kh-cursor-glow';
+    glow.setAttribute('aria-hidden', 'true');
+    document.body.appendChild(glow);
+    document.addEventListener('mousemove', e => {
+        glow.style.transform = `translate(${e.clientX}px, ${e.clientY}px)`;
+        glow.style.opacity = '1';
+    }, { passive: true });
+})();
